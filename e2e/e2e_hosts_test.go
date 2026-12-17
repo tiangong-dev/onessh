@@ -49,7 +49,7 @@ func TestCLIInitAddListShowDryRun(t *testing.T) {
 		"--tag", "core",
 		"--env", "APP_ENV=dev",
 	) + " > " + shellQuote(addOutPath)
-	addInput := "127.0.0.1\nubuntu\n\n\n/tmp/fake_id_ed25519\n22\n\nlocal host for cli test\n"
+	addInput := "127.0.0.1\nubuntu\n\n/tmp/fake_id_ed25519\n22\n\nlocal host for cli test\n"
 	if _, err := runWithTTY(baseDir, addCmd, addInput); err != nil {
 		t.Fatalf("run add with tty: %v", err)
 	}

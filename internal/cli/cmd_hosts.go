@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -109,7 +108,7 @@ func newAddCmd(opts *rootOptions) *cobra.Command {
 				return fmt.Errorf("host %q already exists (use update)", alias)
 			}
 
-			newHost, err := promptHostConfig(&cfg, nil)
+			newHost, err := promptHostConfig(&cfg, nil, alias)
 			if err != nil {
 				return err
 			}
@@ -157,6 +156,7 @@ func newAddCmd(opts *rootOptions) *cobra.Command {
 
 			opts.logEvent("add_host", alias, newHost.Host, "", "ok", nil)
 			fmt.Fprintf(cmd.OutOrStdout(), "✔ host %s added\n", alias)
+			renderLoginUsage(cmd.OutOrStdout(), cfg, alias)
 			return nil
 		},
 	}
@@ -170,26 +170,28 @@ func newAddCmd(opts *rootOptions) *cobra.Command {
 
 func newUpdateCmd(opts *rootOptions) *cobra.Command {
 	var (
-		aliasFlag    string
-		hostFlag     string
-		portFlag     int
-		proxyJump    string
-		userRefFlag  string
-		userFlag     string
-		authTypeFlag string
-		keyPathFlag  string
-		passwordFlag string
-		envFlags     []string
-		unsetEnv     []string
-		clearEnv     bool
-		preConnect   []string
-		postConnect  []string
-		clearPre     bool
-		clearPost    bool
-		tags         []string
-		unsetTags    []string
-		clearTags    bool
-		descFlag     string
+		aliasFlag      string
+		hostFlag       string
+		portFlag       int
+		proxyJump      string
+		userRefFlag    string
+		userFlag       string
+		authTypeFlag   string
+		keyPathFlag    string
+		passwordFlag   string
+		passwordPrompt bool
+		scopeFlag      string
+		envFlags       []string
+		unsetEnv       []string
+		clearEnv       bool
+		preConnect     []string
+		postConnect    []string
+		clearPre       bool
+		clearPost      bool
+		tags           []string
+		unsetTags      []string
+		clearTags      bool
+		descFlag       string
 	)
 
 	cmd := &cobra.Command{
@@ -203,6 +205,9 @@ func newUpdateCmd(opts *rootOptions) *cobra.Command {
 				return errors.New("host alias cannot be empty")
 			}
 			warnIfPasswordFlagInsecure(cmd, passwordFlag)
+			if err := validateHostLoginFlags(cmd); err != nil {
+				return err
+			}
 
 			repo, err := opts.repository()
 			if err != nil {
@@ -262,7 +267,7 @@ func newUpdateCmd(opts *rootOptions) *cobra.Command {
 				updatedWithService = true
 			} else {
 				if term.IsTerminal(int(os.Stdin.Fd())) {
-					reader := bufio.NewReader(os.Stdin)
+					reader := newPromptReader()
 					targetAlias, err = promptNonEmpty(reader, "Host alias", alias)
 					if err != nil {
 						return err
@@ -273,7 +278,7 @@ func newUpdateCmd(opts *rootOptions) *cobra.Command {
 					return errors.New("target host alias cannot be empty")
 				}
 
-				updatedHost, err = promptHostConfig(&cfg, &existing)
+				updatedHost, err = promptHostConfig(&cfg, &existing, alias)
 				if err != nil {
 					return err
 				}
@@ -301,6 +306,9 @@ func newUpdateCmd(opts *rootOptions) *cobra.Command {
 			} else {
 				fmt.Fprintf(cmd.OutOrStdout(), "✔ host %s updated\n", alias)
 			}
+			if loginFieldsChanged(cmd) || cmd.Flags().Changed("scope") || cmd.Flags().Changed("user-ref") || !hasAnyHostUpdateFlags(cmd) {
+				renderLoginUsage(cmd.OutOrStdout(), cfg, targetAlias)
+			}
 			return nil
 		},
 	}
@@ -308,11 +316,13 @@ func newUpdateCmd(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&hostFlag, "host", "", "Update host address or domain")
 	cmd.Flags().IntVar(&portFlag, "port", 0, "Update SSH port")
 	cmd.Flags().StringVar(&proxyJump, "proxy-jump", "", "Update ProxyJump: onessh alias or raw user@host:port (empty value clears it)")
-	cmd.Flags().StringVar(&userRefFlag, "user-ref", "", "Bind host to an existing user profile alias")
-	cmd.Flags().StringVar(&userFlag, "user", "", "Update linked user profile name")
-	cmd.Flags().StringVar(&authTypeFlag, "auth-type", "", "Update linked user auth type (key|password)")
-	cmd.Flags().StringVar(&keyPathFlag, "key-path", "", "Update linked user key path")
+	cmd.Flags().StringVar(&userRefFlag, "user-ref", "", "Use an existing saved login by configuration name (not SSH username)")
+	cmd.Flags().StringVar(&userFlag, "user", "", "Update saved SSH login username (shared logins require a scope)")
+	cmd.Flags().StringVar(&authTypeFlag, "auth-type", "", "Update saved SSH authentication type (key|password; shared logins require a scope)")
+	cmd.Flags().StringVar(&keyPathFlag, "key-path", "", "Update saved SSH key path (shared logins require a scope)")
 	cmd.Flags().StringVar(&passwordFlag, "password", "", hostsPasswordFlagHelp)
+	cmd.Flags().BoolVar(&passwordPrompt, "password-prompt", false, "Prompt for a new saved SSH password without echoing it (does not change the remote password)")
+	cmd.Flags().StringVar(&scopeFlag, "scope", "", "Login update scope: host (save separately) or shared (update all hosts using this login)")
 	cmd.Flags().StringArrayVar(&envFlags, "env", nil, "Set host env entry (KEY=VALUE), repeatable")
 	cmd.Flags().StringArrayVar(&unsetEnv, "unset-env", nil, "Remove host env entry by key, repeatable")
 	cmd.Flags().BoolVar(&clearEnv, "clear-env", false, "Remove all host env entries")
@@ -360,7 +370,7 @@ func newRmCmd(opts *rootOptions) *cobra.Command {
 				inUseBy := hostAliasesUsingUser(cfg, userRef)
 				if len(inUseBy) == 1 && inUseBy[0] == alias {
 					if term.IsTerminal(int(os.Stdin.Fd())) {
-						reader := bufio.NewReader(os.Stdin)
+						reader := newPromptReader()
 						shouldDeleteUser, err := promptYesNo(reader, fmt.Sprintf("Also delete user profile %s", userRef), false)
 						if err != nil {
 							return err

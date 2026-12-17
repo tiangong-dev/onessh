@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -16,14 +17,18 @@ func sortedUserAliases(users map[string]domain.UserConfig) []string {
 	return aliases
 }
 
-func findUserAliasByName(users map[string]domain.UserConfig, name string) string {
-	normalizedName := strings.TrimSpace(name)
-	for alias, cfg := range users {
-		if strings.EqualFold(strings.TrimSpace(cfg.Name), normalizedName) {
+func uniqueUserAlias(users map[string]domain.UserConfig, name string) string {
+	base := normalizeUserAlias(name)
+	if base == "" {
+		base = "login"
+	}
+	alias := base
+	for n := 2; ; n++ {
+		if _, exists := users[alias]; !exists {
 			return alias
 		}
+		alias = fmt.Sprintf("%s-%d", base, n)
 	}
-	return ""
 }
 
 func normalizeUserAlias(input string) string {

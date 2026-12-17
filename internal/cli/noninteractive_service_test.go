@@ -52,8 +52,8 @@ func TestHostCLIUpdateAndRemoveNonInteractiveBehavior(t *testing.T) {
 	if err := updateCmd.Execute(); err != nil {
 		t.Fatalf("host update command: %v", err)
 	}
-	if got, want := updateOut.String(), "✔ host web1 renamed to web2 and updated\n"; got != want {
-		t.Fatalf("host update output = %q, want %q", got, want)
+	if got := updateOut.String(); !strings.HasPrefix(got, "✔ host web1 renamed to web2 and updated\n") || !strings.Contains(got, "used by this host only") {
+		t.Fatalf("host update output missing success or login usage: %q", got)
 	}
 	if !strings.Contains(updateErr.String(), "--password is insecure") {
 		t.Fatalf("expected --password insecure warning on stderr, got %q", updateErr.String())

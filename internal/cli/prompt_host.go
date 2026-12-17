@@ -10,9 +10,10 @@ import (
 	"onessh/internal/domain"
 
 	"github.com/manifoldco/promptui"
+	"golang.org/x/term"
 )
 
-func promptHostConfig(cfg *domain.PlainConfig, existing *domain.HostConfig) (domain.HostConfig, error) {
+func promptHostConfig(cfg *domain.PlainConfig, existing *domain.HostConfig, hostAlias string) (domain.HostConfig, error) {
 	if cfg == nil {
 		return domain.HostConfig{}, errors.New("config is required")
 	}
@@ -20,7 +21,7 @@ func promptHostConfig(cfg *domain.PlainConfig, existing *domain.HostConfig) (dom
 		cfg.Users = map[string]domain.UserConfig{}
 	}
 
-	inputReader := bufio.NewReader(os.Stdin)
+	inputReader := newPromptReader()
 	defaultUserName := currentUserName()
 	defaultUserRef := ""
 	defaultUserAuth := domain.AuthConfig{
@@ -35,6 +36,7 @@ func promptHostConfig(cfg *domain.PlainConfig, existing *domain.HostConfig) (dom
 	defaultEnv := map[string]string{}
 	defaultPreConnect := []string{}
 	defaultPostConnect := []string{}
+	defaultTags := []string{}
 
 	if existing != nil {
 		defaultHost = existing.Host
@@ -55,6 +57,7 @@ func promptHostConfig(cfg *domain.PlainConfig, existing *domain.HostConfig) (dom
 		defaultPreConnect = cloneStringSlice(existing.PreConnect)
 		defaultPostConnect = cloneStringSlice(existing.PostConnect)
 		defaultDescription = existing.Description
+		defaultTags = cloneStringSlice(existing.Tags)
 	}
 
 	host, err := promptNonEmpty(inputReader, "Host IP/Domain", defaultHost)
@@ -73,7 +76,8 @@ func promptHostConfig(cfg *domain.PlainConfig, existing *domain.HostConfig) (dom
 	}
 	if existing != nil {
 		if _, existedBefore := existingUserAliases[userRef]; existedBefore {
-			if err := maybeEditSelectedUserProfile(inputReader, cfg, userRef); err != nil {
+			userRef, err = maybeEditSelectedUserProfile(inputReader, cfg, userRef, hostAlias)
+			if err != nil {
 				return domain.HostConfig{}, err
 			}
 		}
@@ -103,6 +107,7 @@ func promptHostConfig(cfg *domain.PlainConfig, existing *domain.HostConfig) (dom
 		Env:         defaultEnv,
 		PreConnect:  defaultPreConnect,
 		PostConnect: defaultPostConnect,
+		Tags:        defaultTags,
 	}, nil
 }
 
@@ -117,7 +122,7 @@ func promptUserRefForHost(
 	}
 
 	if len(cfg.Users) == 0 {
-		return createOrReuseUserProfile(reader, cfg, defaultUserName, defaultUserAuth)
+		return createUserProfile(reader, cfg, defaultUserName, defaultUserAuth)
 	}
 	return promptUserRefSelect(reader, cfg, defaultUserRef, defaultUserName, defaultUserAuth)
 }
@@ -132,10 +137,15 @@ func promptUserRefSelect(
 ) (string, error) {
 	aliases := sortedUserAliases(cfg.Users)
 	items := make([]string, 0, len(aliases)+2)
-	items = append(items, "Create new user profile")
-	items = append(items, "Input alias")
+	items = append(items, "Create login for this host (do not reuse saved credentials)")
+	items = append(items, "Use existing login by configuration name")
 	for _, alias := range aliases {
-		items = append(items, fmt.Sprintf("%s (%s)", alias, cfg.Users[alias].Name))
+		user := cfg.Users[alias]
+		usedBy := strings.Join(hostAliasesUsingUser(*cfg, alias), ", ")
+		if usedBy == "" {
+			usedBy = "no hosts"
+		}
+		items = append(items, fmt.Sprintf("Use %s — SSH user %s, %s; used by %s", alias, user.Name, user.Auth.Type, usedBy))
 	}
 
 	cursorPos := 0
@@ -153,7 +163,7 @@ func promptUserRefSelect(
 		pageSize = len(items)
 	}
 	prompt := promptui.Select{
-		Label:             "User profile (use ↑/↓ and Enter)",
+		Label:             "SSH login (new for this host, or explicitly reuse a saved login)",
 		Items:             items,
 		CursorPos:         cursorPos,
 		Size:              pageSize,
@@ -161,13 +171,19 @@ func promptUserRefSelect(
 		StartInSearchMode: false,
 	}
 
-	index, _, err := prompt.Run()
+	var index int
+	var err error
+	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
+		index, _, err = prompt.Run()
+	} else {
+		index, err = promptLoginSelection(reader, items, cursorPos)
+	}
 	if err != nil {
 		return "", err
 	}
 	switch index {
 	case 0:
-		return createOrReuseUserProfile(reader, cfg, defaultUserName, defaultUserAuth)
+		return createUserProfile(reader, cfg, defaultUserName, defaultUserAuth)
 	case 1:
 		return promptUserRefByAlias(reader, cfg)
 	default:
@@ -178,11 +194,11 @@ func promptUserRefSelect(
 func promptUserRefByAlias(reader *bufio.Reader, cfg *domain.PlainConfig) (string, error) {
 	out := promptWriter()
 	for {
-		alias, err := promptNonEmpty(reader, "User profile alias", "")
+		alias, err := promptNonEmpty(reader, "Saved login configuration name (not SSH username)", "")
 		if err != nil {
 			return "", err
 		}
-		alias = normalizeUserAlias(strings.TrimSpace(alias))
+		alias = domain.ResolveUserAlias(cfg.Users, alias)
 		if alias == "" {
 			fmt.Fprintln(out, "User profile alias cannot be empty.")
 			continue
@@ -194,83 +210,80 @@ func promptUserRefByAlias(reader *bufio.Reader, cfg *domain.PlainConfig) (string
 	}
 }
 
-func createOrReuseUserProfile(
+func createUserProfile(
 	reader *bufio.Reader,
 	cfg *domain.PlainConfig,
 	defaultUserName string,
 	defaultUserAuth *domain.AuthConfig,
 ) (string, error) {
 	out := promptWriter()
-	userName, err := promptNonEmpty(reader, "User", defaultUserName)
+	userName, err := promptNonEmpty(reader, "SSH login username (saved separately for this host)", defaultUserName)
 	if err != nil {
 		return "", err
 	}
 	userName = strings.TrimSpace(userName)
 
-	if existingAlias := findUserAliasByName(cfg.Users, userName); existingAlias != "" {
-		fmt.Fprintf(out, "Using existing user profile: %s (%s)\n", existingAlias, userName)
-		return existingAlias, nil
+	// New means new credentials, including when editing a password-based host.
+	// An existing key path may still be used without copying the private key.
+	defaultAuth := domain.AuthConfig{Type: "key", KeyPath: "~/.ssh/id_ed25519"}
+	if defaultUserAuth != nil {
+		defaultAuth = *defaultUserAuth
+		defaultAuth.Password = ""
 	}
-
-	defaultAlias := normalizeUserAlias(userName)
-	for {
-		alias, err := promptNonEmpty(reader, "User profile alias", defaultAlias)
-		if err != nil {
-			return "", err
-		}
-		alias = normalizeUserAlias(alias)
-		if alias == "" {
-			fmt.Fprintln(out, "User profile alias cannot be empty.")
-			continue
-		}
-
-		if existing, exists := cfg.Users[alias]; exists {
-			if strings.EqualFold(strings.TrimSpace(existing.Name), userName) {
-				return alias, nil
-			}
-			fmt.Fprintf(out, "User profile alias %q already exists.\n", alias)
-			continue
-		}
-
-		auth, err := promptAuthConfig(reader, defaultUserAuth)
-		if err != nil {
-			return "", err
-		}
-
-		cfg.Users[alias] = domain.UserConfig{
-			Name: userName,
-			Auth: auth,
-		}
-		return alias, nil
+	auth, err := promptAuthConfig(reader, &defaultAuth)
+	if err != nil {
+		return "", err
 	}
+	alias := uniqueUserAlias(cfg.Users, userName)
+	cfg.Users[alias] = domain.UserConfig{Name: userName, Auth: auth}
+	fmt.Fprintf(out, "New login %s prepared; no existing login was reused.\n", alias)
+	return alias, nil
 }
 
-func maybeEditSelectedUserProfile(reader *bufio.Reader, cfg *domain.PlainConfig, userRef string) error {
+func maybeEditSelectedUserProfile(reader *bufio.Reader, cfg *domain.PlainConfig, userRef, hostAlias string) (string, error) {
 	userCfg, exists := cfg.Users[userRef]
 	if !exists {
-		return nil
+		return "", fmt.Errorf("saved login %q not found", userRef)
 	}
 
-	shouldEdit, err := promptYesNo(reader, fmt.Sprintf("Edit user profile %s now", userRef), false)
-	if err != nil {
-		return err
-	}
-	if !shouldEdit {
-		return nil
+	scope := "shared"
+	if len(loginAffectedHosts(*cfg, hostAlias, userRef)) > 1 {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return "", fmt.Errorf("saved login %q is shared; use update flags with --scope host or --scope shared in non-interactive mode", userRef)
+		}
+		var err error
+		scope, err = promptLoginScope(reader, promptWriter(), *cfg, hostAlias, userRef, true)
+		if err != nil {
+			return "", err
+		}
+		if scope == "" {
+			return userRef, nil
+		}
+	} else {
+		shouldEdit, err := promptYesNo(reader, fmt.Sprintf("Edit saved SSH login %s", userRef), false)
+		if err != nil {
+			return "", err
+		}
+		if !shouldEdit {
+			return userRef, nil
+		}
 	}
 
-	userName, err := promptNonEmpty(reader, "User", userCfg.Name)
+	userName, err := promptNonEmpty(reader, "SSH login username", userCfg.Name)
 	if err != nil {
-		return err
+		return "", err
 	}
 	userCfg.Name = strings.TrimSpace(userName)
 
 	auth, err := promptAuthConfig(reader, &userCfg.Auth)
 	if err != nil {
-		return err
+		return "", err
 	}
 	userCfg.Auth = auth
 
+	if scope == "host" {
+		userRef = uniqueUserAlias(cfg.Users, hostAlias)
+	}
 	cfg.Users[userRef] = userCfg
-	return nil
+	return userRef, nil
 }

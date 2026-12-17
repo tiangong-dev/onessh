@@ -133,7 +133,7 @@ func (Service) Update(input UpdateInput) (Output, error) {
 		host.Description = strings.TrimSpace(input.Description)
 	}
 	if input.UserRefChanged {
-		host.UserRef = domain.NormalizeUserAlias(input.UserRef)
+		host.UserRef = domain.ResolveUserAlias(cfg.Users, input.UserRef)
 	}
 	if err := applyEnvUpdate(&host, input); err != nil {
 		return Output{}, err
@@ -176,7 +176,7 @@ func normalizeHostConfig(cfg domain.PlainConfig, host domain.HostConfig) (domain
 		return domain.HostConfig{}, errors.New("host cannot be empty")
 	}
 
-	host.UserRef = domain.NormalizeUserAlias(host.UserRef)
+	host.UserRef = domain.ResolveUserAlias(cfg.Users, host.UserRef)
 	if host.UserRef == "" {
 		return domain.HostConfig{}, errors.New("user_ref cannot be empty")
 	}

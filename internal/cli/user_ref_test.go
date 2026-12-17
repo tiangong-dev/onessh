@@ -40,18 +40,17 @@ func TestSortedUserAliases(t *testing.T) {
 	}
 }
 
-func TestFindUserAliasByName(t *testing.T) {
+func TestUniqueUserAlias(t *testing.T) {
 	t.Parallel()
 
 	users := map[string]domain.UserConfig{
-		"ops": {Name: "Ubuntu"},
-		"dev": {Name: "debian"},
+		"ops":   {Name: "Ubuntu"},
+		"ops-2": {Name: "debian"},
 	}
 
-	if got := findUserAliasByName(users, " ubuntu "); got != "ops" {
-		t.Fatalf("findUserAliasByName() = %q, want ops", got)
-	}
-	if got := findUserAliasByName(users, "missing"); got != "" {
-		t.Fatalf("findUserAliasByName() = %q, want empty", got)
+	for input, want := range map[string]string{"ops": "ops-3", "???": "login", " Free ": "free"} {
+		if got := uniqueUserAlias(users, input); got != want {
+			t.Fatalf("uniqueUserAlias(%q) = %q, want %q", input, got, want)
+		}
 	}
 }

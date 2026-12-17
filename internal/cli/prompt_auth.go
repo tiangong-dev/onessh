@@ -52,7 +52,7 @@ func promptAuthConfig(reader *bufio.Reader, existing *domain.AuthConfig) (domain
 				auth.Password = defaultPassword
 			}
 		} else {
-			password, err := promptRequiredPassword("Password: ")
+			password, err := promptRequiredSSHPassword("SSH password: ")
 			if err != nil {
 				return domain.AuthConfig{}, err
 			}

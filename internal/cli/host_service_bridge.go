@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	apphosts "onessh/internal/app/hosts"
@@ -10,6 +11,7 @@ import (
 	"onessh/internal/domain"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 type hostUpdateFlagValues struct {
@@ -54,13 +56,47 @@ func applyHostUpdateFlagsWithServices(
 
 	targetRef := strings.TrimSpace(existing.UserRef)
 	if cmd.Flags().Changed("user-ref") {
-		targetRef = normalizeUserAlias(values.userRefFlag)
+		targetRef = domain.ResolveUserAlias(cfg.Users, values.userRefFlag)
 		if targetRef == "" {
 			return domain.PlainConfig{}, "", domain.HostConfig{}, errors.New("--user-ref cannot be empty")
 		}
 		if _, ok := cfg.Users[targetRef]; !ok {
 			return domain.PlainConfig{}, "", domain.HostConfig{}, fmt.Errorf("user profile %q not found", targetRef)
 		}
+	}
+
+	// Separate maps prevent rejected edits from changing the caller's config.
+	cfg = cloneLoginMaps(cfg)
+	scope, _ := cmd.Flags().GetString("scope")
+	affected := loginAffectedHosts(cfg, alias, targetRef)
+	if loginFieldsChanged(cmd) && len(affected) > 1 && scope == "" {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return domain.PlainConfig{}, "", domain.HostConfig{}, fmt.Errorf(
+				"saved login %q is shared by %s; choose --scope host (save separately) or --scope shared (update all listed hosts)",
+				targetRef, strings.Join(affected, ", "))
+		}
+		var err error
+		scope, err = promptLoginScope(newPromptReader(), cmd.ErrOrStderr(), cfg, alias, targetRef, false)
+		if err != nil {
+			return domain.PlainConfig{}, "", domain.HostConfig{}, err
+		}
+	}
+	if scope == "host" && len(affected) > 1 {
+		user, ok := cfg.Users[targetRef]
+		if !ok {
+			return domain.PlainConfig{}, "", domain.HostConfig{}, fmt.Errorf("saved login %q not found", targetRef)
+		}
+		targetRef = uniqueUserAlias(cfg.Users, alias)
+		cfg.Users[targetRef] = user
+	}
+	promptPassword, _ := cmd.Flags().GetBool("password-prompt")
+	if promptPassword {
+		secret, err := promptRequiredSSHPassword("New saved SSH password (remote password is not changed): ")
+		if err != nil {
+			return domain.PlainConfig{}, "", domain.HostConfig{}, err
+		}
+		values.passwordFlag = string(secret)
+		wipe(secret)
 	}
 
 	var err error
@@ -90,8 +126,8 @@ func applyHostUpdateFlagsWithServices(
 		ProxyJumpChanged:   cmd.Flags().Changed("proxy-jump"),
 		Description:        values.descFlag,
 		DescriptionChanged: cmd.Flags().Changed("description"),
-		UserRef:            values.userRefFlag,
-		UserRefChanged:     cmd.Flags().Changed("user-ref"),
+		UserRef:            targetRef,
+		UserRefChanged:     targetRef != existing.UserRef,
 		Env:                values.envFlags,
 		EnvChanged:         cmd.Flags().Changed("env"),
 		UnsetEnv:           values.unsetEnv,
@@ -130,7 +166,8 @@ func updateLinkedUserProfileWithService(
 	changedUser := cmd.Flags().Changed("user")
 	changedAuthType := cmd.Flags().Changed("auth-type")
 	changedKeyPath := cmd.Flags().Changed("key-path")
-	changedPassword := cmd.Flags().Changed("password")
+	passwordPrompt, _ := cmd.Flags().GetBool("password-prompt")
+	changedPassword := cmd.Flags().Changed("password") || passwordPrompt
 
 	if !changedUser && !changedAuthType && !changedKeyPath && !changedPassword {
 		return cfg, nil
