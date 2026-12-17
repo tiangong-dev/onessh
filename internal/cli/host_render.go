@@ -87,6 +87,12 @@ func renderHostDetailsTable(out io.Writer, alias string, host domain.HostConfig,
 		if userCfg, ok := cfg.Users[host.UserRef]; ok {
 			fmt.Fprintf(out, "User:         %s\n", userCfg.Name)
 			fmt.Fprintf(out, "Auth:         %s\n", summarizeAuth(userCfg.Auth))
+			hosts := hostAliasesUsingUser(cfg, host.UserRef)
+			if len(hosts) > 1 {
+				fmt.Fprintf(out, "Login usage:  shared by %s\n", strings.Join(hosts, ", "))
+			} else {
+				fmt.Fprintln(out, "Login usage:  used by this host only")
+			}
 		}
 	}
 

@@ -7,6 +7,16 @@ type UserConfig struct {
 	Auth AuthConfig `yaml:"auth,omitempty"`
 }
 
+// ResolveUserAlias preserves existing store names before normalizing new input.
+// A name such as ops.prod must never resolve to a different saved login opsprod.
+func ResolveUserAlias(users map[string]UserConfig, input string) string {
+	exact := strings.TrimSpace(input)
+	if _, exists := users[exact]; exists {
+		return exact
+	}
+	return NormalizeUserAlias(input)
+}
+
 func NormalizeUserAlias(input string) string {
 	alias := strings.ToLower(strings.TrimSpace(input))
 	if alias == "" {

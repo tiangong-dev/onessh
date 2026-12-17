@@ -13,6 +13,21 @@ import (
 	"golang.org/x/term"
 )
 
+// Read only requested prompt input; menus and hidden password readers also use
+// stdin and must not lose type-ahead to an unrelated buffered reader.
+type promptInput struct{ io.Reader }
+
+func (r promptInput) Read(p []byte) (int, error) {
+	if len(p) > 1 {
+		p = p[:1]
+	}
+	return r.Reader.Read(p)
+}
+
+func newPromptReader() *bufio.Reader {
+	return bufio.NewReader(promptInput{os.Stdin})
+}
+
 func promptNonEmpty(reader *bufio.Reader, label, defaultValue string) (string, error) {
 	for {
 		value, err := promptOptional(reader, label, defaultValue)
@@ -33,7 +48,7 @@ func promptOptional(reader *bufio.Reader, label, defaultValue string) (string, e
 		fmt.Fprintf(out, "%s: ", label)
 	}
 	line, err := reader.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && !(errors.Is(err, io.EOF) && len(line) > 0) {
 		return "", err
 	}
 	text := strings.TrimSpace(line)
@@ -82,6 +97,18 @@ func promptPort(reader *bufio.Reader, defaultPort int) (int, error) {
 }
 
 func promptRequiredPassword(prompt string) ([]byte, error) {
+	secret, err := readHiddenPassword(prompt)
+	if err != nil {
+		return nil, err
+	}
+	secret = bytes.TrimSpace(secret)
+	if len(secret) == 0 {
+		return nil, errors.New("password cannot be empty")
+	}
+	return secret, nil
+}
+
+func readHiddenPassword(prompt string) ([]byte, error) {
 	out := promptWriter()
 	fmt.Fprint(out, prompt)
 	secret, err := term.ReadPassword(int(os.Stdin.Fd()))
@@ -89,9 +116,17 @@ func promptRequiredPassword(prompt string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	secret = bytes.TrimSpace(secret)
-	if len(secret) == 0 {
-		return nil, errors.New("password cannot be empty")
+	return secret, nil
+}
+
+func promptRequiredSSHPassword(prompt string) ([]byte, error) {
+	secret, err := readHiddenPassword(prompt)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(secret)) == 0 {
+		wipe(secret)
+		return nil, errors.New("SSH password cannot be empty")
 	}
 	return secret, nil
 }
@@ -107,6 +142,10 @@ func promptOptionalSecret(prompt string) ([]byte, bool, error) {
 	secret = bytes.TrimSpace(secret)
 	if len(secret) == 0 {
 		return nil, false, nil
+	}
+	if len(bytes.TrimSpace(secret)) == 0 {
+		wipe(secret)
+		return nil, false, errors.New("SSH password cannot be empty")
 	}
 	return secret, true, nil
 }

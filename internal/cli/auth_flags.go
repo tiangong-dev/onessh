@@ -28,7 +28,7 @@ func warnIfPasswordFlagInsecure(cmd *cobra.Command, password string) {
 	if strings.TrimSpace(password) == "" {
 		return
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "onessh: --password is insecure (visible in ps/history); use interactive prompt or --password-stdin if available")
+	fmt.Fprintln(cmd.ErrOrStderr(), "onessh: --password is insecure (visible in ps/history); prefer hidden interactive input")
 }
 
 func authConfigFromFlags(authType, keyPath, password string) (domain.AuthConfig, error) {
@@ -51,7 +51,7 @@ func authConfigFromFlags(authType, keyPath, password string) (domain.AuthConfig,
 			return domain.AuthConfig{}, errors.New("--key-path is only valid when --auth-type=key")
 		}
 		if strings.TrimSpace(password) == "" {
-			prompted, err := promptRequiredPassword("SSH password: ")
+			prompted, err := promptRequiredSSHPassword("SSH password: ")
 			if err != nil {
 				return domain.AuthConfig{}, err
 			}
@@ -97,7 +97,7 @@ func authConfigFromFlagValues(
 				pw = current.Password
 			}
 			if strings.TrimSpace(pw) == "" {
-				prompted, err := promptRequiredPassword("SSH password: ")
+				prompted, err := promptRequiredSSHPassword("SSH password: ")
 				if err != nil {
 					return domain.AuthConfig{}, err
 				}

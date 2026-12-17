@@ -100,7 +100,7 @@ func (Service) Add(input AddInput) (Output, error) {
 }
 
 func (Service) Update(input UpdateInput) (Output, error) {
-	alias := domain.NormalizeUserAlias(input.Alias)
+	alias := domain.ResolveUserAlias(input.Config.Users, input.Alias)
 	if alias == "" {
 		return Output{}, errors.New("user alias cannot be empty")
 	}
@@ -130,7 +130,7 @@ func (Service) Update(input UpdateInput) (Output, error) {
 }
 
 func (Service) Remove(input RemoveInput) (Output, error) {
-	alias := domain.NormalizeUserAlias(input.Alias)
+	alias := domain.ResolveUserAlias(input.Config.Users, input.Alias)
 	if alias == "" {
 		return Output{}, errors.New("user alias cannot be empty")
 	}

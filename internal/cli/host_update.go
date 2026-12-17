@@ -29,6 +29,8 @@ func hasAnyHostUpdateFlags(cmd *cobra.Command) bool {
 		"auth-type",
 		"key-path",
 		"password",
+		"password-prompt",
+		"scope",
 		"tag",
 		"untag",
 		"clear-tags",
@@ -147,7 +149,7 @@ func applyUserProfileUpdateFlags(
 	changedPassword := cmd.Flags().Changed("password")
 
 	if changedUserRef {
-		targetRef := normalizeUserAlias(userRefFlag)
+		targetRef := domain.ResolveUserAlias(cfg.Users, userRefFlag)
 		if targetRef == "" {
 			return errors.New("--user-ref cannot be empty")
 		}

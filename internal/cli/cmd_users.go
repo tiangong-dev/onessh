@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -101,7 +99,7 @@ func newUserShowCmd(opts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			alias := normalizeUserAlias(args[0])
+			alias := strings.TrimSpace(args[0])
 			if alias == "" {
 				return errors.New("user alias cannot be empty")
 			}
@@ -117,6 +115,7 @@ func newUserShowCmd(opts *rootOptions) *cobra.Command {
 			}
 			defer wipe(pass)
 
+			alias = domain.ResolveUserAlias(cfg.Users, alias)
 			userCfg, exists := cfg.Users[alias]
 			if !exists {
 				return fmt.Errorf("user profile %q not found", alias)
@@ -188,7 +187,7 @@ func newUserAddCmd(opts *rootOptions) *cobra.Command {
 
 			userName := strings.TrimSpace(name)
 			if userName == "" {
-				reader := bufio.NewReader(os.Stdin)
+				reader := newPromptReader()
 				userName, err = promptNonEmpty(reader, "User", currentUserName())
 				if err != nil {
 					return err
@@ -203,7 +202,7 @@ func newUserAddCmd(opts *rootOptions) *cobra.Command {
 					return err
 				}
 			} else {
-				reader := bufio.NewReader(os.Stdin)
+				reader := newPromptReader()
 				auth, err = promptAuthConfig(reader, nil)
 				if err != nil {
 					return err
@@ -254,7 +253,7 @@ func newUserUpdateCmd(opts *rootOptions) *cobra.Command {
 		Short: "Update a user profile",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			alias := normalizeUserAlias(args[0])
+			alias := strings.TrimSpace(args[0])
 			if alias == "" {
 				return errors.New("user alias cannot be empty")
 			}
@@ -274,9 +273,14 @@ func newUserUpdateCmd(opts *rootOptions) *cobra.Command {
 			}
 			defer wipe(pass)
 
+			alias = domain.ResolveUserAlias(cfg.Users, alias)
 			userCfg, exists := cfg.Users[alias]
 			if !exists {
 				return fmt.Errorf("user profile %q does not exist", alias)
+			}
+			usedBy := hostAliasesUsingUser(cfg, alias)
+			if len(usedBy) > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Updating saved login %s for host(s): %s. Remote accounts are not changed.\n", alias, strings.Join(usedBy, ", "))
 			}
 
 			nameChanged := false
@@ -294,7 +298,7 @@ func newUserUpdateCmd(opts *rootOptions) *cobra.Command {
 				}
 				authChanged = true
 			} else if strings.TrimSpace(name) == "" {
-				reader := bufio.NewReader(os.Stdin)
+				reader := newPromptReader()
 				userCfg.Name, err = promptNonEmpty(reader, "User", userCfg.Name)
 				if err != nil {
 					return err
@@ -330,6 +334,9 @@ func newUserUpdateCmd(opts *rootOptions) *cobra.Command {
 
 			opts.logEvent("update_user", alias, "", userCfg.Name, "ok", nil)
 			fmt.Fprintf(cmd.OutOrStdout(), "✔ user profile %s updated\n", alias)
+			if len(usedBy) > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "Saved login updated for: %s\n", strings.Join(usedBy, ", "))
+			}
 			return nil
 		},
 	}
@@ -347,7 +354,7 @@ func newUserRmCmd(opts *rootOptions) *cobra.Command {
 		Short: "Remove a user profile",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			alias := normalizeUserAlias(args[0])
+			alias := strings.TrimSpace(args[0])
 			if alias == "" {
 				return errors.New("user alias cannot be empty")
 			}
@@ -363,6 +370,7 @@ func newUserRmCmd(opts *rootOptions) *cobra.Command {
 			}
 			defer wipe(pass)
 
+			alias = domain.ResolveUserAlias(cfg.Users, alias)
 			removed, err := appusers.Service{}.Remove(appusers.RemoveInput{
 				Config: cfg,
 				Alias:  alias,

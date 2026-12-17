@@ -1,18 +1,38 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
 var builtBinaryPath string
+
+const ttyExitMarker = "__ONESSH_TEST_COMMAND_EXIT__="
+
+type ttyOutput struct {
+	buf    bytes.Buffer
+	done   chan struct{}
+	marked bool
+}
+
+func (out *ttyOutput) Write(p []byte) (int, error) {
+	n, err := out.buf.Write(p)
+	if !out.marked && bytes.Contains(out.buf.Bytes(), []byte(ttyExitMarker)) {
+		out.marked = true
+		close(out.done)
+	}
+	return n, err
+}
 
 func TestMain(m *testing.M) {
 	root, err := findRepoRoot()
@@ -76,7 +96,7 @@ func bootstrapStoreWithHost(t *testing.T, dataDir, socketPath, capability, passw
 		"--tag", "core",
 		"--env", "APP_ENV=dev",
 	) + " > " + shellQuote(addOutPath)
-	addInput := "127.0.0.1\nubuntu\n\n\n/tmp/fake_id_ed25519\n22\n\nlocal host for cli test\n"
+	addInput := "127.0.0.1\nubuntu\n\n/tmp/fake_id_ed25519\n22\n\nlocal host for cli test\n"
 	if _, err := runWithTTY(baseDir, addCmd, addInput); err != nil {
 		t.Fatalf("bootstrap add host: %v", err)
 	}
@@ -123,6 +143,9 @@ func startAgentWithRetry(workDir, socketPath, capability string) (string, error)
 func runWithTTY(workDir, command, input string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	// Report the child status before closing stdin; BSD script otherwise may
+	// inject early EOF or wait indefinitely after a failed child.
+	command += "; result=$?; printf '\\n" + ttyExitMarker + "%s\\n' \"$result\"; exit \"$result\""
 
 	// BSD `script` (macOS): `script [-q] file [command ...]` — no `-c` flag.
 	// util-linux `script` (Linux): `script [-q] [-c command] [file]` — needs `-c`.
@@ -135,8 +158,48 @@ func runWithTTY(workDir, command, input string) (string, error) {
 		cmd = exec.CommandContext(ctx, "script", "-q", "-c", "sh -lc "+shellQuote(command), "/dev/null")
 	}
 	cmd.Dir = workDir
-	cmd.Stdin = strings.NewReader(input)
-	out, err := cmd.CombinedOutput()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return "", err
+	}
+	output := ttyOutput{done: make(chan struct{})}
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return "", err
+	}
+	// Keep the pipe open while the child runs. BSD script otherwise injects
+	// terminal EOF before the child has consumed the queued prompt answers.
+	written := make(chan struct{})
+	go func() {
+		_, _ = io.WriteString(stdin, input)
+		select {
+		case <-output.done:
+		case <-ctx.Done():
+		}
+		_ = stdin.Close()
+		close(written)
+	}()
+	err = cmd.Wait()
+	_ = stdin.Close()
+	<-written
+	out := output.buf.Bytes()
+	if ctx.Err() != nil {
+		return string(out), fmt.Errorf("terminal command timed out: %w", ctx.Err())
+	}
+	marker := strings.LastIndex(string(out), ttyExitMarker)
+	if marker < 0 {
+		return string(out), fmt.Errorf("terminal command did not report an exit code: %v", err)
+	}
+	codeText := strings.SplitN(string(out[marker+len(ttyExitMarker):]), "\n", 2)[0]
+	code, parseErr := strconv.Atoi(strings.TrimSpace(codeText))
+	if parseErr != nil {
+		return string(out), fmt.Errorf("invalid terminal command exit code: %w", parseErr)
+	}
+	if code != 0 {
+		return string(out), fmt.Errorf("command exited with status %d: %s", code, strings.TrimSpace(string(out)))
+	}
 	if err != nil {
 		return string(out), fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
