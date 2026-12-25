@@ -162,6 +162,11 @@ func (c PassphraseClient) Set(passphrase []byte) error {
 	if !c.IsEnabled() || len(passphrase) == 0 {
 		return nil
 	}
+	// Start the agent through onessh's own launcher so both ONESSH_AGENT_CAPABILITY
+	// and SHUSH_CAPABILITY are forwarded; shush.Client.Set only injects SHUSH_CAPABILITY.
+	if err := StartProcess(c.client.SocketPath, c.client.Capability); err != nil {
+		return err
+	}
 	return c.client.Set(passphrase)
 }
 
@@ -188,7 +193,14 @@ func RegisterAskPassToken(socketPath, password string, ttl time.Duration, maxUse
 		normalizedMaxUses = maxUses
 	}
 
-	return shush.RegisterTokenWithCapability(socketPath, ResolveCapabilityFromEnv(capability), password, normalizedTTL, normalizedMaxUses)
+	resolvedCapability := ResolveCapabilityFromEnv(capability)
+	// Ensure the agent is started via "onessh agent serve" with both capability env
+	// vars before registering a token; shush.RegisterTokenWithCapability defaults to
+	// "<exe> serve" and only sets SHUSH_CAPABILITY.
+	if err := StartProcess(socketPath, resolvedCapability); err != nil {
+		return "", nil, err
+	}
+	return shush.RegisterTokenWithCapability(socketPath, resolvedCapability, password, normalizedTTL, normalizedMaxUses)
 }
 
 // ResolveAskPassTokenSecret resolves and consumes an askpass token.
