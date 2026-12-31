@@ -60,10 +60,12 @@ printf '%%s\n' "$pw" >> %s
 		}
 	})
 
+	// Restrict PATH to fakeBin so pre-installed sshpass (e.g. /usr/bin/sshpass on
+	// Ubuntu CI runners) cannot bypass the SSH_ASKPASS fallback path under test.
 	runEnv := fmt.Sprintf(
 		"env -u XDG_RUNTIME_DIR -u ONESSH_AGENT_SOCKET -u ONESSH_AGENT_CAPABILITY -u SHUSH_CAPABILITY HOME=%s PATH=%s",
 		shellQuote(fakeHome),
-		shellQuote(fakeBin+":/usr/bin:/bin"),
+		shellQuote(fakeBin),
 	)
 	onesshBin := shellQuote(builtBinaryPath)
 	quotedData := shellQuote(dataDir)
